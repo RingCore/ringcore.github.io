@@ -1,0 +1,743 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Acoustic Direction Visualizer</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #0a0a0f; color: #e0e0ff; font-family: 'Segoe UI', sans-serif; overflow: hidden; height: 100vh; }
+
+  #app { display: flex; flex-direction: column; height: 100vh; }
+
+  #viewport { position: relative; flex: 1; overflow: hidden; background: #000; }
+  #camera { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  #overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #hud { position: absolute; inset: 0; pointer-events: none; }
+
+  .hud-corner { position: absolute; font-size: 11px; background: rgba(0,0,0,0.55); padding: 4px 8px; border-radius: 6px; color: #aef; font-family: monospace; }
+  #hud-tl { top: 8px; left: 8px; }
+  #hud-tr { top: 8px; right: 8px; text-align: right; }
+  #hud-bl { bottom: 8px; left: 8px; }
+
+  #compass { position: absolute; top: 50%; left: 50%; transform: translate(-50%,-50%); width: 90px; height: 90px; pointer-events: none; opacity: 0.85; }
+
+  /* Panel */
+  #panel { background: #10101a; border-top: 1px solid #2a2a4a; overflow-y: auto; max-height: 42vh; }
+  #panel-tabs { display: flex; border-bottom: 1px solid #2a2a4a; }
+  .tab { flex: 1; padding: 8px 4px; text-align: center; font-size: 12px; cursor: pointer; color: #778; transition: all .2s; user-select: none; }
+  .tab.active { color: #aef; border-bottom: 2px solid #6af; }
+  #panel-body { padding: 10px 12px 16px; }
+  .section { margin-bottom: 14px; }
+  .section-title { font-size: 11px; text-transform: uppercase; color: #6af; letter-spacing: 1px; margin-bottom: 8px; }
+  .row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+  .row label { font-size: 12px; color: #aab; flex: 1; white-space: nowrap; }
+  .row .val { font-size: 11px; color: #7cf; width: 38px; text-align: right; font-family: monospace; }
+  input[type=range] { flex: 2; accent-color: #6af; height: 4px; }
+  select { background: #1a1a2e; color: #dde; border: 1px solid #334; border-radius: 4px; padding: 3px 6px; font-size: 12px; flex: 2; }
+  .toggle-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+  .toggle-row span { font-size: 12px; color: #aab; }
+  .toggle { position: relative; width: 36px; height: 18px; }
+  .toggle input { opacity: 0; width: 0; height: 0; }
+  .slider-t { position: absolute; inset: 0; background: #334; border-radius: 9px; cursor: pointer; transition: .2s; }
+  .slider-t:before { content:''; position: absolute; width: 14px; height: 14px; left: 2px; top: 2px; background: #aab; border-radius: 50%; transition: .2s; }
+  input:checked + .slider-t { background: #6af; }
+  input:checked + .slider-t:before { transform: translateX(18px); background: #fff; }
+
+  #start-btn { width: 100%; padding: 10px; background: linear-gradient(135deg,#3355aa,#6633bb); border: none; border-radius: 8px; color: #fff; font-size: 14px; font-weight: bold; cursor: pointer; margin-bottom: 10px; letter-spacing: 1px; }
+  #start-btn:hover { filter: brightness(1.2); }
+  #status { font-size: 11px; text-align: center; color: #667; padding: 2px; }
+
+  /* Freq bar */
+  #freq-bar { position: absolute; bottom: 4px; left: 50%; transform: translateX(-50%); width: 80%; height: 28px; pointer-events: none; }
+
+  .pane { display: none; }
+  .pane.active { display: block; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="viewport">
+    <video id="camera" autoplay playsinline muted></video>
+    <canvas id="overlay"></canvas>
+    <canvas id="freq-bar"></canvas>
+    <div id="hud">
+      <div class="hud-corner" id="hud-tl">DIR: --°<br>CONF: --%</div>
+      <div class="hud-corner" id="hud-tr">FREQ: -- Hz<br>DB: -- dB</div>
+      <div class="hud-corner" id="hud-bl">MIC Δt: -- ms</div>
+      <svg id="compass" viewBox="0 0 90 90">
+        <circle cx="45" cy="45" r="40" fill="none" stroke="#4466aa88" stroke-width="1.5"/>
+        <circle cx="45" cy="45" r="2" fill="#aef"/>
+        <line id="compass-needle" x1="45" y1="45" x2="45" y2="10" stroke="#f66" stroke-width="2.5" stroke-linecap="round"/>
+        <text x="45" y="8" text-anchor="middle" font-size="7" fill="#aab">N</text>
+        <text x="45" y="86" text-anchor="middle" font-size="7" fill="#aab">S</text>
+        <text x="8" y="48" text-anchor="middle" font-size="7" fill="#aab">W</text>
+        <text x="82" y="48" text-anchor="middle" font-size="7" fill="#aab">E</text>
+      </svg>
+    </div>
+  </div>
+
+  <div id="panel">
+    <div id="panel-tabs">
+      <div class="tab active" data-pane="main">Main</div>
+      <div class="tab" data-pane="algo">Algorithm</div>
+      <div class="tab" data-pane="visual">Visual</div>
+      <div class="tab" data-pane="audio">Audio</div>
+    </div>
+    <div id="panel-body">
+      <button id="start-btn">▶ START</button>
+      <div id="status">Tap START to begin</div>
+
+      <!-- MAIN -->
+      <div class="pane active" id="pane-main">
+        <div class="section">
+          <div class="section-title">Display</div>
+          <div class="toggle-row"><span>Show Camera</span><label class="toggle"><input type="checkbox" id="tog-camera" checked><span class="slider-t"></span></label></div>
+          <div class="toggle-row"><span>Show Compass</span><label class="toggle"><input type="checkbox" id="tog-compass" checked><span class="slider-t"></span></label></div>
+          <div class="toggle-row"><span>Show Freq Bar</span><label class="toggle"><input type="checkbox" id="tog-freqbar" checked><span class="slider-t"></span></label></div>
+          <div class="toggle-row"><span>Show HUD</span><label class="toggle"><input type="checkbox" id="tog-hud" checked><span class="slider-t"></span></label></div>
+          <div class="toggle-row"><span>Show Waveform</span><label class="toggle"><input type="checkbox" id="tog-wave" checked><span class="slider-t"></span></label></div>
+          <div class="toggle-row"><span>Mirror Camera</span><label class="toggle"><input type="checkbox" id="tog-mirror"><span class="slider-t"></span></label></div>
+        </div>
+        <div class="section">
+          <div class="section-title">Mic Setup</div>
+          <div class="row"><label>Phone orientation</label>
+            <select id="sel-orient">
+              <option value="portrait">Portrait (top/bottom mics)</option>
+              <option value="landscape">Landscape (left/right mics)</option>
+            </select>
+          </div>
+          <div class="row"><label>Mic spacing (cm)</label><input type="range" id="mic-spacing" min="5" max="20" step="0.5" value="13"><span class="val" id="v-mic-spacing">13</span></div>
+        </div>
+      </div>
+
+      <!-- ALGO -->
+      <div class="pane" id="pane-algo">
+        <div class="section">
+          <div class="section-title">Direction Algorithm</div>
+          <div class="row"><label>Method</label>
+            <select id="sel-algo">
+              <option value="gcc">GCC-PHAT (cross-correlation)</option>
+              <option value="ild">ILD (level difference)</option>
+              <option value="hybrid">Hybrid (GCC + ILD)</option>
+            </select>
+          </div>
+          <div class="row"><label>Smoothing frames</label><input type="range" id="smooth" min="1" max="30" step="1" value="8"><span class="val" id="v-smooth">8</span></div>
+          <div class="row"><label>Confidence threshold</label><input type="range" id="conf-thresh" min="0" max="100" step="1" value="20"><span class="val" id="v-conf-thresh">20</span></div>
+          <div class="row"><label>Min detection dB</label><input type="range" id="min-db" min="-80" max="-20" step="1" value="-50"><span class="val" id="v-min-db">-50</span></div>
+          <div class="row"><label>Speed of sound (m/s)</label><input type="range" id="sos" min="300" max="380" step="1" value="343"><span class="val" id="v-sos">343</span></div>
+          <div class="toggle-row"><span>Adaptive noise floor</span><label class="toggle"><input type="checkbox" id="tog-adaptive" checked><span class="slider-t"></span></label></div>
+          <div class="row"><label>Noise floor adapt rate</label><input type="range" id="noise-rate" min="1" max="50" step="1" value="10"><span class="val" id="v-noise-rate">10</span></div>
+        </div>
+        <div class="section">
+          <div class="section-title">Frequency Analysis</div>
+          <div class="row"><label>FFT size</label>
+            <select id="sel-fft">
+              <option value="512">512</option>
+              <option value="1024">1024</option>
+              <option value="2048" selected>2048</option>
+              <option value="4096">4096</option>
+            </select>
+          </div>
+          <div class="row"><label>Low freq cutoff (Hz)</label><input type="range" id="freq-lo" min="20" max="500" step="10" value="80"><span class="val" id="v-freq-lo">80</span></div>
+          <div class="row"><label>High freq cutoff (Hz)</label><input type="range" id="freq-hi" min="1000" max="20000" step="100" value="8000"><span class="val" id="v-freq-hi">8000</span></div>
+        </div>
+      </div>
+
+      <!-- VISUAL -->
+      <div class="pane" id="pane-visual">
+        <div class="section">
+          <div class="section-title">Overlay Appearance</div>
+          <div class="row"><label>Overlay mode</label>
+            <select id="sel-overlay">
+              <option value="blob">Directional Blob</option>
+              <option value="sector">Sector Sweep</option>
+              <option value="radial">Radial Gradient</option>
+              <option value="heatmap">Heatmap Grid</option>
+            </select>
+          </div>
+          <div class="row"><label>Blob radius (%)</label><input type="range" id="blob-r" min="5" max="60" step="1" value="28"><span class="val" id="v-blob-r">28</span></div>
+          <div class="row"><label>Overlay opacity</label><input type="range" id="opacity" min="0" max="100" step="1" value="55"><span class="val" id="v-opacity">55</span></div>
+          <div class="row"><label>Glow size</label><input type="range" id="glow" min="0" max="100" step="1" value="40"><span class="val" id="v-glow">40</span></div>
+          <div class="row"><label>Color scheme</label>
+            <select id="sel-color">
+              <option value="spectrum">Spectrum (red→violet)</option>
+              <option value="heat">Heat (black→red→white)</option>
+              <option value="neon">Neon (green→cyan)</option>
+              <option value="cool">Cool (blue→purple)</option>
+            </select>
+          </div>
+          <div class="toggle-row"><span>Pulse with amplitude</span><label class="toggle"><input type="checkbox" id="tog-pulse" checked><span class="slider-t"></span></label></div>
+          <div class="row"><label>Pulse intensity</label><input type="range" id="pulse-int" min="0" max="100" step="1" value="40"><span class="val" id="v-pulse-int">40</span></div>
+          <div class="toggle-row"><span>Trail / persistence</span><label class="toggle"><input type="checkbox" id="tog-trail" checked><span class="slider-t"></span></label></div>
+          <div class="row"><label>Trail decay</label><input type="range" id="trail-decay" min="1" max="99" step="1" value="75"><span class="val" id="v-trail-decay">75</span></div>
+        </div>
+        <div class="section">
+          <div class="section-title">Waveform</div>
+          <div class="row"><label>Waveform height (%)</label><input type="range" id="wave-h" min="3" max="40" step="1" value="12"><span class="val" id="v-wave-h">12</span></div>
+          <div class="row"><label>Waveform position</label>
+            <select id="sel-wavepos">
+              <option value="bottom">Bottom</option>
+              <option value="top">Top</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <!-- AUDIO -->
+      <div class="pane" id="pane-audio">
+        <div class="section">
+          <div class="section-title">Audio Processing</div>
+          <div class="row"><label>Sample rate (Hz)</label>
+            <select id="sel-sr">
+              <option value="44100" selected>44100</option>
+              <option value="48000">48000</option>
+            </select>
+          </div>
+          <div class="row"><label>Buffer size</label>
+            <select id="sel-buf">
+              <option value="256">256</option>
+              <option value="512">512</option>
+              <option value="1024" selected>1024</option>
+              <option value="2048">2048</option>
+            </select>
+          </div>
+          <div class="row"><label>High-pass filter (Hz)</label><input type="range" id="hp-freq" min="0" max="300" step="5" value="60"><span class="val" id="v-hp-freq">60</span></div>
+          <div class="row"><label>Low-pass filter (Hz)</label><input type="range" id="lp-freq" min="2000" max="20000" step="100" value="16000"><span class="val" id="v-lp-freq">16000</span></div>
+          <div class="toggle-row"><span>High-pass enabled</span><label class="toggle"><input type="checkbox" id="tog-hp" checked><span class="slider-t"></span></label></div>
+          <div class="toggle-row"><span>Low-pass enabled</span><label class="toggle"><input type="checkbox" id="tog-lp"><span class="slider-t"></span></label></div>
+          <div class="row"><label>Input gain (dB)</label><input type="range" id="input-gain" min="-20" max="20" step="1" value="0"><span class="val" id="v-input-gain">0</span></div>
+          <div class="toggle-row"><span>Mic 1 enabled</span><label class="toggle"><input type="checkbox" id="tog-m1" checked><span class="slider-t"></span></label></div>
+          <div class="toggle-row"><span>Mic 2 enabled</span><label class="toggle"><input type="checkbox" id="tog-m2" checked><span class="slider-t"></span></label></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+// ── State ──────────────────────────────────────────────────────────────
+const S = {
+  running: false,
+  audioCtx: null,
+  sources: [],
+  analysers: [],
+  merger: null,
+  gainNode: null,
+  hpFilter: null,
+  lpFilter: null,
+  direction: 0,
+  targetDir: 0,
+  confidence: 0,
+  dominantFreq: 0,
+  dominantDb: -100,
+  deltaT: 0,
+  noiseFloor: [-80, -80],
+  history: [],
+  overlayTrail: null,
+};
+
+// ── DOM refs ───────────────────────────────────────────────────────────
+const $ = id => document.getElementById(id);
+const overlay = $('overlay'), oc = overlay.getContext('2d');
+const freqBarEl = $('freq-bar'), fbc = freqBarEl.getContext('2d');
+const video = $('camera');
+const compassNeedle = $('compass-needle');
+const hudTL = $('hud-tl'), hudTR = $('hud-tr'), hudBL = $('hud-bl');
+
+// ── Settings helpers ───────────────────────────────────────────────────
+const R = (id, valId) => {
+  const el = $(id), vEl = $(valId);
+  el.addEventListener('input', () => { vEl.textContent = el.value; });
+  return () => parseFloat(el.value);
+};
+
+const get = {
+  micSpacing: R('mic-spacing','v-mic-spacing'),
+  smooth: R('smooth','v-smooth'),
+  confThresh: R('conf-thresh','v-conf-thresh'),
+  minDb: R('min-db','v-min-db'),
+  sos: R('sos','v-sos'),
+  freqLo: R('freq-lo','v-freq-lo'),
+  freqHi: R('freq-hi','v-freq-hi'),
+  blobR: R('blob-r','v-blob-r'),
+  opacity: R('opacity','v-opacity'),
+  glow: R('glow','v-glow'),
+  pulseInt: R('pulse-int','v-pulse-int'),
+  trailDecay: R('trail-decay','v-trail-decay'),
+  waveH: R('wave-h','v-wave-h'),
+  hpFreq: R('hp-freq','v-hp-freq'),
+  lpFreq: R('lp-freq','v-lp-freq'),
+  inputGain: R('input-gain','v-input-gain'),
+  noiseRate: R('noise-rate','v-noise-rate'),
+};
+const tog = id => $('tog-'+id).checked;
+const sel = id => $('sel-'+id).value;
+
+// ── Tabs ───────────────────────────────────────────────────────────────
+document.querySelectorAll('.tab').forEach(t => {
+  t.addEventListener('click', () => {
+    document.querySelectorAll('.tab').forEach(x => x.classList.remove('active'));
+    document.querySelectorAll('.pane').forEach(x => x.classList.remove('active'));
+    t.classList.add('active');
+    $('pane-'+t.dataset.pane).classList.add('active');
+  });
+});
+
+// ── Resize canvas ─────────────────────────────────────────────────────
+function resizeCanvases() {
+  const vp = $('viewport');
+  overlay.width = freqBarEl.width = vp.offsetWidth;
+  overlay.height = freqBarEl.height = vp.offsetHeight;
+  S.overlayTrail = null; // reset trail
+}
+window.addEventListener('resize', resizeCanvases);
+resizeCanvases();
+
+// ── Color mapping ──────────────────────────────────────────────────────
+function freqToColor(freq, scheme, alpha) {
+  const lo = get.freqLo(), hi = get.freqHi();
+  const t = Math.max(0, Math.min(1, (freq - lo) / (hi - lo)));
+  let r, g, b;
+  if (scheme === 'spectrum') {
+    // red(0Hz) → orange → yellow → green → blue → violet(hi)
+    const h = (1 - t) * 0; // hue 0=red, 270=violet via custom
+    const hue = t * 270;
+    [r, g, b] = hslToRgb(hue / 360, 1, 0.55);
+  } else if (scheme === 'heat') {
+    if (t < 0.5) { r = Math.round(t*2*255); g = 0; b = 0; }
+    else { r = 255; g = Math.round((t-0.5)*2*255); b = Math.round((t-0.5)*2*255); }
+  } else if (scheme === 'neon') {
+    r = 0; g = Math.round((1-t)*255); b = Math.round(t*255);
+    r = Math.round(t*80);
+  } else { // cool
+    r = Math.round(t*160); g = 0; b = Math.round((1-t*0.5)*255);
+  }
+  return `rgba(${r},${g},${b},${alpha})`;
+}
+
+function hslToRgb(h, s, l) {
+  let r, g, b;
+  if (s === 0) { r = g = b = l; } else {
+    const q = l < 0.5 ? l*(1+s) : l+s-l*s, p = 2*l-q;
+    r = hue2rgb(p, q, h+1/3); g = hue2rgb(p, q, h); b = hue2rgb(p, q, h-1/3);
+  }
+  return [Math.round(r*255), Math.round(g*255), Math.round(b*255)];
+}
+function hue2rgb(p, q, t) {
+  if(t<0) t+=1; if(t>1) t-=1;
+  if(t<1/6) return p+(q-p)*6*t;
+  if(t<1/2) return q;
+  if(t<2/3) return p+(q-p)*(2/3-t)*6;
+  return p;
+}
+
+// ── GCC-PHAT cross-correlation ────────────────────────────────────────
+function gccPhat(buf1, buf2) {
+  const n = buf1.length;
+  // Simple time-domain cross-correlation (approximation of GCC)
+  const maxLag = Math.floor(n / 2);
+  let bestLag = 0, bestVal = -Infinity;
+  // Step by 1 for accuracy — limit search window
+  const searchWindow = Math.min(maxLag, 128);
+  for (let lag = -searchWindow; lag <= searchWindow; lag++) {
+    let sum = 0;
+    for (let i = 0; i < n; i++) {
+      const j = i + lag;
+      if (j >= 0 && j < n) sum += buf1[i] * buf2[j];
+    }
+    if (sum > bestVal) { bestVal = sum; bestLag = lag; }
+  }
+  // Normalise
+  let norm1 = 0, norm2 = 0;
+  for (let i = 0; i < n; i++) { norm1 += buf1[i]*buf1[i]; norm2 += buf2[i]*buf2[i]; }
+  const norm = Math.sqrt(norm1 * norm2) || 1;
+  return { lag: bestLag, corr: bestVal / norm };
+}
+
+// ── ILD (inter-level difference) ──────────────────────────────────────
+function ild(rms1, rms2) {
+  if (rms1 < 1e-10 && rms2 < 1e-10) return 0;
+  return (rms1 - rms2) / (rms1 + rms2 + 1e-10);
+}
+
+// ── RMS ───────────────────────────────────────────────────────────────
+function rms(buf) {
+  let s = 0;
+  for (let i = 0; i < buf.length; i++) s += buf[i]*buf[i];
+  return Math.sqrt(s / buf.length);
+}
+
+// ── Dominant freq from FFT data ────────────────────────────────────────
+function dominantFreq(freqData, sampleRate, fftSize) {
+  const lo = get.freqLo(), hi = get.freqHi();
+  const binLo = Math.floor(lo * fftSize / sampleRate);
+  const binHi = Math.ceil(hi * fftSize / sampleRate);
+  let maxVal = -Infinity, maxBin = binLo;
+  for (let i = binLo; i <= Math.min(binHi, freqData.length-1); i++) {
+    if (freqData[i] > maxVal) { maxVal = freqData[i]; maxBin = i; }
+  }
+  return { freq: maxBin * sampleRate / fftSize, db: maxVal - 255 }; // byte → dB approx
+}
+
+// ── Audio init ────────────────────────────────────────────────────────
+async function startAudio() {
+  const sampleRate = parseInt(sel('sr'));
+  try {
+    S.audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate });
+    // Request stereo mic if possible (two mics = stereo on most phones)
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        channelCount: { ideal: 2 },
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+        sampleRate
+      }
+    });
+
+    const source = S.audioCtx.createMediaStreamSource(stream);
+    S.gainNode = S.audioCtx.createGain();
+    S.gainNode.gain.value = Math.pow(10, get.inputGain() / 20);
+
+    // Filters
+    S.hpFilter = S.audioCtx.createBiquadFilter();
+    S.hpFilter.type = 'highpass';
+    S.hpFilter.frequency.value = get.hpFreq();
+
+    S.lpFilter = S.audioCtx.createBiquadFilter();
+    S.lpFilter.type = 'lowpass';
+    S.lpFilter.frequency.value = get.lpFreq();
+
+    // Splitter to separate channels
+    const splitter = S.audioCtx.createChannelSplitter(2);
+    source.connect(S.gainNode);
+    S.gainNode.connect(splitter);
+
+    // Chain filters per channel
+    S.analysers = [];
+    for (let ch = 0; ch < 2; ch++) {
+      const hp = S.audioCtx.createBiquadFilter();
+      hp.type = 'highpass'; hp.frequency.value = get.hpFreq();
+      const lp = S.audioCtx.createBiquadFilter();
+      lp.type = 'lowpass'; lp.frequency.value = get.lpFreq();
+
+      const an = S.audioCtx.createAnalyser();
+      an.fftSize = parseInt(sel('fft'));
+      an.smoothingTimeConstant = 0.7;
+
+      splitter.connect(hp, ch);
+      hp.connect(lp);
+      lp.connect(an);
+      S.analysers.push({ analyser: an, hp, lp });
+    }
+    return true;
+  } catch(e) {
+    console.error(e);
+    return false;
+  }
+}
+
+async function startCamera() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }
+    });
+    video.srcObject = stream;
+    return true;
+  } catch(e) {
+    console.warn('Camera unavailable:', e);
+    return false;
+  }
+}
+
+// ── Main loop ─────────────────────────────────────────────────────────
+let frameId;
+function loop() {
+  if (!S.running) return;
+  frameId = requestAnimationFrame(loop);
+
+  const W = overlay.width, H = overlay.height;
+
+  // Pull audio data
+  const an0 = S.analysers[0]?.analyser;
+  const an1 = S.analysers[1]?.analyser;
+  if (!an0 || !an1) { drawOverlay(W, H, 0, 0, 0, 0); return; }
+
+  const bufLen = an0.fftSize;
+  const td0 = new Float32Array(bufLen);
+  const td1 = new Float32Array(bufLen);
+  an0.getFloatTimeDomainData(td0);
+  an1.getFloatTimeDomainData(td1);
+
+  const freqData = new Uint8Array(an0.frequencyBinCount);
+  an0.getByteFrequencyData(freqData);
+
+  const sampleRate = S.audioCtx.sampleRate;
+  const spacing = get.micSpacing() / 100; // metres
+
+  // RMS levels
+  const rms0 = tog('m1') ? rms(td0) : 0;
+  const rms1 = tog('m2') ? rms(td1) : 0;
+  const avgRms = (rms0 + rms1) / 2;
+  const db = 20 * Math.log10(avgRms + 1e-10);
+
+  // Adaptive noise floor
+  if (tog('adaptive')) {
+    const rate = get.noiseRate() / 1000;
+    S.noiseFloor[0] += (rms0 - S.noiseFloor[0]) * rate;
+    S.noiseFloor[1] += (rms1 - S.noiseFloor[1]) * rate;
+  }
+
+  // Dominant frequency
+  const { freq, db: fDb } = dominantFreq(freqData, sampleRate, an0.fftSize * 2);
+  S.dominantFreq = freq;
+  S.dominantDb = fDb;
+
+  // Direction calculation
+  let rawAngle = S.direction;
+  let conf = 0;
+
+  if (db > get.minDb()) {
+    const algo = sel('algo');
+    let ildVal = 0, lagAngle = 0, lagConf = 0;
+
+    if (algo === 'gcc' || algo === 'hybrid') {
+      const { lag, corr } = gccPhat(td0, td1);
+      S.deltaT = lag / sampleRate * 1000;
+      const maxDelay = spacing / get.sos();
+      const sinTheta = Math.max(-1, Math.min(1, (lag / sampleRate) / maxDelay));
+      lagAngle = Math.asin(sinTheta) * 180 / Math.PI;
+      lagConf = Math.abs(corr) * 100;
+    }
+
+    if (algo === 'ild' || algo === 'hybrid') {
+      ildVal = ild(rms0, rms1);
+      const ildAngle = ildVal * 90;
+      if (algo === 'ild') { rawAngle = ildAngle; conf = Math.abs(ildVal) * 100; }
+    }
+
+    if (algo === 'hybrid') {
+      const w = 0.6;
+      rawAngle = lagAngle * w + (ildVal * 90) * (1 - w);
+      conf = (lagConf * w + Math.abs(ildVal) * 100 * (1 - w));
+    } else if (algo === 'gcc') {
+      rawAngle = lagAngle;
+      conf = lagConf;
+    }
+  } else {
+    conf = 0;
+  }
+
+  // Adjust for orientation
+  if (sel('orient') === 'landscape') rawAngle = 90 - rawAngle;
+
+  // Smooth
+  const sm = get.smooth();
+  S.history.push(rawAngle);
+  if (S.history.length > sm) S.history.shift();
+  S.targetDir = S.history.reduce((a, b) => a + b, 0) / S.history.length;
+  S.direction += (S.targetDir - S.direction) * 0.25;
+  S.confidence = conf;
+
+  // HUD
+  if (tog('hud')) {
+    hudTL.innerHTML = `DIR: ${S.direction.toFixed(1)}°<br>CONF: ${conf.toFixed(0)}%`;
+    hudTR.innerHTML = `FREQ: ${S.dominantFreq.toFixed(0)} Hz<br>DB: ${db.toFixed(1)} dBFS`;
+    hudBL.innerHTML = `MIC Δt: ${S.deltaT.toFixed(3)} ms`;
+    $('hud').style.display = 'block';
+  } else { $('hud').style.display = 'none'; }
+
+  // Compass
+  const compassEl = $('compass');
+  if (tog('compass')) {
+    compassEl.style.display = 'block';
+    const rad = (S.direction) * Math.PI / 180;
+    const nx = 45 + 35 * Math.sin(rad);
+    const ny = 45 - 35 * Math.cos(rad);
+    compassNeedle.setAttribute('x2', nx.toFixed(1));
+    compassNeedle.setAttribute('y2', ny.toFixed(1));
+  } else { compassEl.style.display = 'none'; }
+
+  // Camera mirror
+  video.style.transform = tog('mirror') ? 'scaleX(-1)' : '';
+
+  // Overlay + waveform
+  drawOverlay(W, H, S.direction, S.confidence, S.dominantFreq, avgRms);
+  if (tog('wave')) drawWaveform(td0, td1, W, H, avgRms);
+  if (tog('freqbar')) drawFreqBar(freqData, sampleRate, an0.fftSize * 2);
+}
+
+// ── Draw Overlay ──────────────────────────────────────────────────────
+function drawOverlay(W, H, dir, conf, freq, amp) {
+  const alpha = get.opacity() / 100;
+  const decay = get.trailDecay() / 100;
+  const scheme = sel('color');
+  const mode = sel('overlay');
+  const confThresh = get.confThresh();
+  const pulseEnabled = tog('pulse');
+  const pulseInt = get.pulseInt() / 100;
+  const trailOn = tog('trail');
+
+  // Trail
+  if (trailOn) {
+    if (!S.overlayTrail) {
+      S.overlayTrail = document.createElement('canvas');
+      S.overlayTrail.width = W; S.overlayTrail.height = H;
+    }
+    const tc = S.overlayTrail.getContext('2d');
+    tc.fillStyle = `rgba(0,0,0,${1 - decay})`;
+    tc.fillRect(0, 0, W, H);
+    // draw current frame to trail
+    tc.drawImage(overlay, 0, 0);
+  }
+
+  oc.clearRect(0, 0, W, H);
+
+  if (trailOn && S.overlayTrail) {
+    oc.drawImage(S.overlayTrail, 0, 0);
+  }
+
+  if (conf < confThresh) return;
+
+  const effectiveAlpha = alpha * (conf / 100);
+  const pulse = pulseEnabled ? (1 + amp * pulseInt * 10) : 1;
+  const blobFrac = get.blobR() / 100;
+  const glowFrac = get.glow() / 100;
+
+  // Map direction (-90…+90) to position on screen
+  const cx = W * (0.5 + (dir / 90) * 0.4);
+  const cy = H * 0.5;
+  const baseR = Math.min(W, H) * blobFrac * pulse;
+  const glowR = baseR * (1 + glowFrac * 2);
+
+  const col0 = freqToColor(freq, scheme, effectiveAlpha);
+  const colFade = freqToColor(freq, scheme, 0);
+
+  if (mode === 'blob') {
+    const g = oc.createRadialGradient(cx, cy, 0, cx, cy, glowR);
+    g.addColorStop(0, freqToColor(freq, scheme, Math.min(1, effectiveAlpha * 1.5)));
+    g.addColorStop(0.4, col0);
+    g.addColorStop(1, colFade);
+    oc.beginPath();
+    oc.arc(cx, cy, glowR, 0, Math.PI * 2);
+    oc.fillStyle = g;
+    oc.fill();
+
+  } else if (mode === 'sector') {
+    const spreadAngle = (30 + (1 - conf / 100) * 60) * Math.PI / 180;
+    const screenAngle = ((dir / 90) * Math.PI / 2) - Math.PI / 2;
+    const g = oc.createRadialGradient(W/2, H/2, 0, W/2, H/2, Math.max(W, H) * 0.7 * pulse);
+    g.addColorStop(0, freqToColor(freq, scheme, effectiveAlpha));
+    g.addColorStop(1, colFade);
+    oc.save();
+    oc.beginPath();
+    oc.moveTo(W/2, H/2);
+    oc.arc(W/2, H/2, Math.max(W,H)*0.7*pulse, screenAngle - spreadAngle, screenAngle + spreadAngle);
+    oc.closePath();
+    oc.fillStyle = g;
+    oc.fill();
+    oc.restore();
+
+  } else if (mode === 'radial') {
+    for (let r = glowR; r > 0; r -= glowR / 8) {
+      const a = effectiveAlpha * (1 - r / glowR) * 0.5;
+      oc.beginPath();
+      oc.arc(cx, cy, r * pulse, 0, Math.PI * 2);
+      oc.fillStyle = freqToColor(freq, scheme, a);
+      oc.fill();
+    }
+
+  } else if (mode === 'heatmap') {
+    const cols = 20, rows = 12;
+    const cw = W / cols, ch = H / rows;
+    for (let row = 0; row < rows; row++) {
+      for (let col = 0; col < cols; col++) {
+        const px = (col + 0.5) / cols, py = (row + 0.5) / rows;
+        const dx = px - cx / W, dy = py - cy / H;
+        const d = Math.sqrt(dx*dx + dy*dy);
+        const intensity = Math.max(0, 1 - d / (blobFrac * pulse * 2));
+        if (intensity > 0.05) {
+          oc.fillStyle = freqToColor(freq, scheme, effectiveAlpha * intensity);
+          oc.fillRect(col * cw, row * ch, cw - 1, ch - 1);
+        }
+      }
+    }
+  }
+}
+
+// ── Draw Waveform ─────────────────────────────────────────────────────
+function drawWaveform(td0, td1, W, H, amp) {
+  const waveH = H * get.waveH() / 100;
+  const pos = sel('wavepos') === 'bottom' ? H - waveH : 0;
+  const scheme = sel('color');
+
+  oc.save();
+  oc.globalAlpha = 0.7;
+
+  [td0, td1].forEach((td, ci) => {
+    oc.beginPath();
+    const step = Math.ceil(td.length / W);
+    for (let x = 0; x < W; x++) {
+      const sample = td[x * step] || 0;
+      const y = pos + waveH / 2 + sample * waveH * 0.45 + (ci === 1 ? waveH * 0.02 : 0);
+      x === 0 ? oc.moveTo(x, y) : oc.lineTo(x, y);
+    }
+    oc.strokeStyle = ci === 0
+      ? freqToColor(S.dominantFreq, scheme, 0.9)
+      : freqToColor(S.dominantFreq * 0.7, scheme, 0.6);
+    oc.lineWidth = 1.5;
+    oc.stroke();
+  });
+  oc.restore();
+}
+
+// ── Draw Freq Bar ─────────────────────────────────────────────────────
+function drawFreqBar(freqData, sampleRate, fftSize) {
+  const W = freqBarEl.width, H = freqBarEl.height;
+  fbc.clearRect(0, 0, W, H);
+  const lo = get.freqLo(), hi = get.freqHi();
+  const binLo = Math.floor(lo * fftSize / sampleRate);
+  const binHi = Math.ceil(hi * fftSize / sampleRate);
+  const count = binHi - binLo;
+  const barW = W / count;
+  const scheme = sel('color');
+
+  for (let i = 0; i < count; i++) {
+    const val = freqData[binLo + i] / 255;
+    const bh = val * H;
+    const freq = (binLo + i) * sampleRate / fftSize;
+    fbc.fillStyle = freqToColor(freq, scheme, 0.85);
+    fbc.fillRect(i * barW, H - bh, barW - 0.5, bh);
+  }
+}
+
+// ── Start / Stop ──────────────────────────────────────────────────────
+$('start-btn').addEventListener('click', async () => {
+  if (S.running) {
+    S.running = false;
+    cancelAnimationFrame(frameId);
+    if (S.audioCtx) { S.audioCtx.close(); S.audioCtx = null; }
+    if (video.srcObject) { video.srcObject.getTracks().forEach(t => t.stop()); video.srcObject = null; }
+    $('start-btn').textContent = '▶ START';
+    $('status').textContent = 'Stopped';
+    return;
+  }
+
+  $('status').textContent = 'Requesting permissions…';
+  const [audioOk, camOk] = await Promise.all([startAudio(), startCamera()]);
+  if (!audioOk) { $('status').textContent = '✗ Microphone access denied'; return; }
+  $('status').textContent = camOk ? '● Running' : '● Running (no camera)';
+  $('start-btn').textContent = '■ STOP';
+  S.running = true;
+  loop();
+});
+
+// Live settings changes
+$('tog-camera').addEventListener('change', e => { video.style.visibility = e.target.checked ? 'visible' : 'hidden'; });
+$('input-gain').addEventListener('input', () => { if (S.gainNode) S.gainNode.gain.value = Math.pow(10, get.inputGain() / 20); });
+$('hp-freq').addEventListener('input', () => { S.analysers.forEach(a => a.hp.frequency.value = get.hpFreq()); });
+$('lp-freq').addEventListener('input', () => { S.analysers.forEach(a => a.lp.frequency.value = get.lpFreq()); });
+</script>
+</body>
+</html>
